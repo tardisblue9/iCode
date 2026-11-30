@@ -214,12 +214,15 @@ def _sandbox_launch_roots(argv: list[str]) -> list[str]:
     import os
     from pathlib import Path
 
-    from chrys.foundation.guard import launch_dirs
+    from chrys.foundation.guard import launch_dirs, strip_flags
 
-    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    argv, _wanted = strip_flags(argv)
+    # Match the command parsers' accepted long-option abbreviations.
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     selectors = parser.add_mutually_exclusive_group()
     selectors.add_argument(*WORKDIR_OPTIONS, dest="workdir")
     selectors.add_argument("--workspace")
+    add_startup_session_option(parser)
     try:
         selected, _unknown = parser.parse_known_args(argv)
     except argparse.ArgumentError:
@@ -233,6 +236,12 @@ def _sandbox_launch_roots(argv: list[str]) -> list[str]:
         except WorkspaceRegistryError:
             return []
         return [workspace.primary_cwd, *(directory.path for directory in workspace.working_dirs)]
+    # A headless -C explicitly retargets a restored session. TUI startup
+    # restoration instead follows the saved session (or its live workspace).
+    if selected.session and not (argv and argv[0] == "run" and selected.workdir is not None):
+        from chrys.app.cli.launch_cwd import restored_launch_roots
+
+        return restored_launch_roots(selected.session)
     if selected.workdir is not None:
         try:
             return [str(Path(os.path.expanduser(selected.workdir)).absolute())]
@@ -241,6 +250,24 @@ def _sandbox_launch_roots(argv: list[str]) -> list[str]:
             # command report its usual launch-directory error after parsing.
             return []
     return launch_dirs([])
+
+
+def _sandbox_information_only(argv: list[str]) -> bool:
+    """Recognize parser exits and workflow listing before guard activation.
+
+    A help-looking positional payload after -- is not a help request. Workflow
+    validation executes user code and must go through the guard, like run.
+    """
+    options = argv[: argv.index("--")] if "--" in argv else argv
+    if any(arg in {"-h", "--help"} for arg in options):
+        return True
+    if argv in (["--version"], ["-v"]):
+        return True
+    if argv and argv[0] in {"workflow", "workflows"}:
+        from chrys.app.parsing import default_to_list
+
+        return default_to_list(argv[1:])[0] == "list"
+    return False
 
 
 def _enable_sandbox(argv: list[str]) -> list[str]:
@@ -256,7 +283,7 @@ def _enable_sandbox(argv: list[str]) -> list[str]:
     if command == "serve":
         # The HTTP server stays unconfined; every browser session decides at startup.
         return ["serve", *startup_flags(wanted, policy), *rest[1:]]
-    if command in _UNSANDBOXED_COMMANDS or argv in (["--version"], ["-v"], ["--help"], ["-h"]):
+    if command in _UNSANDBOXED_COMMANDS or _sandbox_information_only(rest):
         from chrys.foundation.guard import strip_flags
 
         return strip_flags(argv)[0]

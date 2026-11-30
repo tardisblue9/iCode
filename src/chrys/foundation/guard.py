@@ -43,9 +43,6 @@ ENV_ENABLED = "CHRYS_FILE_SANDBOX"
 ENV_ON_UNAVAILABLE = "CHRYS_FILE_SANDBOX_ON_UNAVAILABLE"
 EXIT_UNAVAILABLE = 78
 
-_TRUE = {"1", "true", "on", "yes"}
-_FALSE = {"0", "false", "off", "no"}
-
 
 @dataclass
 class Decision:
@@ -58,6 +55,8 @@ class Decision:
     """The working directory's settings asked to turn it off, which they cannot."""
     launch_roots: tuple[str, ...] | None = None
     """Startup directories resolved by the frontend; None uses the basic cwd parser."""
+    configuration_warnings: list[str] = field(default_factory=list)
+    """Safe diagnostics for invalid trusted values; never include their raw contents."""
     settings_problem: str = ""
     """Why the user's settings file could not be read; its sandbox settings were not used."""
 
@@ -414,15 +413,28 @@ def decide(
             decision.enabled, decision.source = True, "workdir"
         elif workdir_enabled is False:
             decision.workdir_off_ignored = True
-    on_unavailable = str(doc.get("sandbox.files.on_unavailable", "")).lower()
-    if on_unavailable in {"refuse", "warn"}:
-        decision.on_unavailable = on_unavailable
-    env_value = environ.get(ENV_ENABLED, "").strip().lower()
-    if env_value in _TRUE | _FALSE:
-        decision.enabled, decision.source = env_value in _TRUE, "env"
-    env_unavailable = environ.get(ENV_ON_UNAVAILABLE, "").strip().lower()
-    if env_unavailable in {"refuse", "warn"}:
-        decision.on_unavailable = env_unavailable
+    from chrys.foundation.config.coercion import CoerceStatus, bool_coercer, choice_coercer
+
+    policy_coercer = choice_coercer(choices=("refuse", "warn"))
+    on_unavailable = policy_coercer(doc.get("sandbox.files.on_unavailable"))
+    if on_unavailable.usable:
+        decision.on_unavailable = on_unavailable.value
+    elif on_unavailable.status is CoerceStatus.INVALID:
+        decision.configuration_warnings.append("invalid sandbox.files.on_unavailable; expected refuse or warn")
+    env_value = bool_coercer()(environ.get(ENV_ENABLED))
+    if env_value.usable:
+        decision.enabled, decision.source = env_value.value, "env"
+    elif env_value.status is CoerceStatus.INVALID:
+        decision.configuration_warnings.append(
+            f"invalid {ENV_ENABLED}; expected a boolean; keeping lower-priority policy"
+        )
+    env_unavailable = policy_coercer(environ.get(ENV_ON_UNAVAILABLE))
+    if env_unavailable.usable:
+        decision.on_unavailable = env_unavailable.value
+    elif env_unavailable.status is CoerceStatus.INVALID:
+        decision.configuration_warnings.append(
+            f"invalid {ENV_ON_UNAVAILABLE}; expected refuse or warn; keeping lower-priority policy"
+        )
     rest, flag, policy = parse_flags(argv)
     if policy is not None:
         decision.on_unavailable = policy
@@ -549,7 +561,7 @@ def unavailable(decision: Decision, reason: str) -> GuardStatus:
     A working directory's own settings can ask for it but never stop iCode
     starting: from a repository, the request only warns.
     """
-    st = GuardStatus(state="inactive", requested=True, reasons=[reason])
+    st = GuardStatus(state="inactive", requested=True, reasons=[*decision.configuration_warnings, reason])
     set_current(_NoGuard(st), decision=decision)
     if decision.on_unavailable == "refuse" and decision.source != "workdir":
         sys.stderr.write(
@@ -580,6 +592,10 @@ def install_at_startup(
     if config_dir is None:
         config_dir = _config_dir()
     rest, decision = decide(argv, config_dir, resolve_launch_roots=resolve_launch_roots)
+    for warning in decision.configuration_warnings:
+        sys.stderr.write(f"{APP_DISPLAY_NAME}: WARNING: {warning}\n")
+    if decision.configuration_warnings:
+        sys.stderr.flush()
     if decision.settings_problem and installed():
         sys.stderr.write(
             f"{APP_DISPLAY_NAME}: the file-access sandbox settings could not be read: {decision.settings_problem}\n"
@@ -588,7 +604,7 @@ def install_at_startup(
         sys.stderr.flush()
     if not decision.enabled:
         reasons = [f"settings not read: {decision.settings_problem}"] if decision.settings_problem else []
-        set_current(_NoGuard(GuardStatus(reasons=reasons)), decision=decision)
+        set_current(_NoGuard(GuardStatus(reasons=[*decision.configuration_warnings, *reasons])), decision=decision)
         return rest, _current.status()
     try:
         plugin = _load_plugin()
@@ -600,6 +616,7 @@ def install_at_startup(
         raise
     except Exception as exc:
         return rest, unavailable(decision, f"{type(exc).__name__}: {exc}")
+    guard.status().reasons.extend(decision.configuration_warnings)
     set_current(guard, decision=decision)
     return rest, guard.status()
 

@@ -121,3 +121,15 @@ async def test_initialize_reports_the_process_guard(monkeypatch: pytest.MonkeyPa
         "mechanism": "Seatbelt",
         "reasons": [],
     }
+
+
+@pytest.mark.anyio
+async def test_disabled_guard_still_advertises_sandbox_protocol(monkeypatch):
+    from chrys.foundation import guard
+
+    monkeypatch.setattr(guard, "_current", guard._NoGuard())
+    server = server_module.ChrysAcpServer(_DeclaringManager(), initial_vision=False)  # type: ignore[arg-type]
+    response = await server.initialize(protocol_version=1, client_capabilities=None, client_info=None)
+    chrys = response.agent_capabilities.field_meta["chrys"]
+    assert chrys["sandbox"] == {"state": "inactive", "requested": False, "mechanism": "", "reasons": []}
+    assert "chrys/sandbox_denied" in chrys["notifications"]

@@ -63,10 +63,13 @@ not a method it dispatches, so it is not listed. `apiVersion` changes only when 
 declared name's meaning changes incompatibly, not when one is added — a client
 gates on presence per name. The lists are pinned to the code by a test.
 Version 2: a failed sub-agent pauses only for a client that declares it (below).
-When the file-access sandbox was asked for, the same object carries `sandbox`
-(`state`: `active`, `degraded` or `inactive`; `requested`; `mechanism`; `reasons`)
-and `chrys/sandbox_denied` is among the notifications. A requested but unavailable
-sandbox reports `state: inactive` with `requested: true`; `reasons` explains why.
+The same object always carries `sandbox` (`state`: `active`, `degraded` or
+`inactive`; `requested`; `mechanism`; `reasons`), and the notification list always
+includes `chrys/sandbox_denied`. These entries advertise protocol support, not
+active confinement. Clients must inspect `requested` and `state`: a disabled
+sandbox reports `requested: false`, `state: inactive`; a requested but unavailable
+sandbox reports `requested: true`, `state: inactive`, with `reasons` explaining
+why. Do not infer protection from the presence of either capability entry.
 
 The client declares what it handles under `clientCapabilities._meta.chrys`:
 

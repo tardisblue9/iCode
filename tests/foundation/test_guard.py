@@ -441,3 +441,36 @@ def test_invalid_unavailable_policy_is_a_usage_error(tmp_path, argv):
 def test_literal_unavailable_policy_is_not_consumed():
     argv = ["run", "--", "--sandbox-on-unavailable=warn"]
     assert guard.parse_flags(argv) == (argv, None, None)
+
+
+@pytest.mark.parametrize("value", [" warn ", "WARN", " refuse "])
+def test_startup_policy_uses_the_settings_choice_grammar(tmp_path, value):
+    from tests.support.secure_files import plant_owner_only_bytes
+
+    plant_owner_only_bytes(tmp_path / "settings.yaml", f'sandbox.files.on_unavailable: "{value}"\n'.encode())
+    _, decision = guard.decide([], tmp_path, env={})
+    assert decision.on_unavailable == value.strip().lower()
+
+
+@pytest.mark.parametrize("name", [guard.ENV_ENABLED, guard.ENV_ON_UNAVAILABLE])
+def test_invalid_sandbox_environment_is_reported_without_echoing_value(monkeypatch, tmp_path, capsys, name):
+    monkeypatch.setenv(name, "secret-invalid-value")
+    guard.install_at_startup(["run"], config_dir=tmp_path)
+    stderr = capsys.readouterr().err
+    assert name in stderr
+    assert "invalid" in stderr.lower()
+    assert "secret-invalid-value" not in stderr
+    assert any(name in reason for reason in guard.status().reasons)
+
+
+def test_invalid_environment_does_not_weaken_enabled_user_policy(monkeypatch, tmp_path, capsys):
+    from tests.support.secure_files import plant_owner_only_bytes
+
+    plant_owner_only_bytes(tmp_path / "settings.yaml", b"sandbox.files.enabled: true\n")
+    monkeypatch.setenv(guard.ENV_ENABLED, "invalid-private-value")
+    _missing(monkeypatch)
+    with pytest.raises(SystemExit) as stopped:
+        guard.install_at_startup(["run"], config_dir=tmp_path)
+    assert stopped.value.code == guard.EXIT_UNAVAILABLE
+    assert guard.status().requested is True
+    assert guard.ENV_ENABLED in capsys.readouterr().err
