@@ -1,9 +1,11 @@
 # Proposal: one sandbox configuration, explicit backend capabilities
 
 Status: proposed for review through [PR #334](https://github.com/openJiuwen-ai/iCode/pull/334).
-This document does not implement a backend selector, change runtime behavior, or
-claim that the two implementations have passed combined acceptance. The YAML and
-interfaces below are proposals, not configuration supported by this PR today.
+The pure configuration and capability-preflight draft is now implemented; see
+[the executable draft](UNIFIED_SANDBOX_INITIAL.md) for its exact API and limits.
+Production wiring, legacy migration and real backend adapters remain proposed.
+The YAML below is not supported application settings yet, and combined runtime
+acceptance has not been completed.
 
 ## 中文摘要与评审请求
 
@@ -16,13 +18,14 @@ interfaces below are proposals, not configuration supported by this PR today.
 打进同一个安装包。不支持的安全要求必须明确拒绝，不能忽略或自动切到宿主机。
 切换后端需要重启所属 iCode 会话进程；已有进程级限制不能通过设置热更新解除。
 
-本次仅把具体设计放入 PR1 供评审，保留已有八项修复。建议由 PR1 作者承担
-公共层、轻量后端及 jiuwenbox 适配初稿；请 #341 作者复核服务生命周期和实机
-行为，请维护者确认接口边界及合入顺序。这是分工建议，尚非其他贡献者的承诺。
+PR1 已包含统一配置解析和能力预检的可执行初稿，并保留两轮行为修复。
+我们建议以这版实现为起点：统一配置入口、保留双方旧配置含义，后端分别接入。
+建议 PR1 作者承担公共层、轻量后端及 jiuwenbox 适配初稿，由 #341 作者复核
+服务生命周期和实机行为。接口、分工和推进顺序均可讨论，尚非其他贡献者的承诺。
 PR2 在 PR1 合入前不发布新的公开分支。
 
-需要评审确认：配置入口及字段、后端契约、首版切换边界、旧配置迁移、
-PR 拆分与验收矩阵。以下给出可讨论的具体建议。
+下面给出我们基于双方现有实现提出的兼容路线及分步交付建议，请评审具体
+不适配的地方。已有契约实现不等于真实后端已接通；迁移和运行时验收仍需补齐。
 
 ## 1. Evidence and scope
 
@@ -49,6 +52,14 @@ The reviewed integration points are pinned so later changes can be distinguished
 | Resources | No advertised memory/process quota | Memory/process caps depend on cgroup availability; file/disk limits also apply |
 | Shell output/background | Preserve supported host-facing facilities under confinement; revalidate after adaptation | No streaming/PTY/background; bounded captured output |
 | Existing limitations | Host services reached through sockets remain outside its boundary; platform capabilities differ | Does not confine non-Shell tools; read-only is not read-denied; guarded permits public egress |
+
+The table above records the original design baseline. A later comparison with
+[#341 at ae79ea0a](https://github.com/MichaelLing83/openJiuwen-iCode/blob/ae79ea0a899a92a3184d6ddc57f388cb8c850748/src/chrys/service/sandbox/client.py#L52)
+confirmed that its client also accepts `unix://` service addresses. The current
+common draft accepts only HTTP(S) origins. Supporting Unix addresses is proposed
+follow-up work, not an implemented compatibility claim. Bundled/external network
+policy, settings reload and in-flight service leases also need adapter acceptance;
+see the [current integration plan](UNIFIED_SANDBOX_INITIAL.md#proposed-compatibility-path).
 
 No generic boolean named `secure` or `active` should imply all these properties.
 
@@ -215,21 +226,31 @@ tasks merely because a generic sandbox-enabled flag is true.
 
 ## 8. Delivery and proposed coordination
 
-1. Review this proposal in #334 with #341's authors and the maintainer. Confirm
-   schema, capability scope, lifecycle split, migration and merge order.
-2. Implement the common foundation and contract tests in PR1 after agreement.
-   Preserve its eight fixes and regression tests. Missing adapters fail explicitly;
-   test adapters demonstrate the contract without shipping a fake production sandbox.
-3. Adapt the process implementation in PR2 after PR1 lands. Preserve kernel,
-   broker, helper, grant and security-floor implementations; remove duplicate policy
-   resolution and re-run acceptance against the new integration.
-4. Prepare a narrow jiuwenbox adapter against the common foundation. Suggested
-   initial implementation owner: PR1 author; review/real-engine validation with
-   #341's authors, subject to their agreement. Do not require them to rewrite the
-   engine or freeze unrelated correctness fixes.
-5. If #341 lands first, adapt the merged code in a follow-up PR. Otherwise agree
+Our recommended sequence is to review and land PR1's existing behavior fixes and
+isolated common contract first, with the legacy compatibility policy in section 3
+explicitly agreed as the release commitment. Unified runtime activation then
+follows in backend-specific changes. This is our proposal, not an agreed merge
+order; authors and maintainers may adjust it after reviewing the concrete draft.
+
+1. **Implemented review starting point:** PR1 contains the pure configuration,
+   backend option schemas, capability preflight and 66 contract cases. Existing
+   startup, serve-child, fork, cancellation, denial and ACP fixes remain intact.
+   This document update changes no runtime code.
+2. **Before production wiring:** implement and test the section 3 legacy mappings,
+   source/denial-policy preservation and conflict diagnostics. Retain existing
+   behavior for a single legacy configuration; do not silently combine two enabled
+   backends, rewrite user files or fall back to a weaker backend.
+3. **After PR1 lands:** adapt the process implementation in PR2. Preserve kernel,
+   broker, helper, grant and security-floor implementations; remove duplicate
+   policy resolution and re-run installed-package and real-kernel acceptance.
+4. **jiuwenbox adaptation:** prepare a narrow adapter against the common contract,
+   including the current address formats, external-service capability negotiation,
+   settings reload and service ownership. Proposed initial implementation owner:
+   PR1 author, with review/real-engine validation by #341's authors if they agree.
+   We do not require an engine rewrite or a freeze on independent correctness fixes.
+5. If #341 lands first, adapt merged main in a follow-up PR. Otherwise coordinate
    whether its adapter belongs in #341 or a dependent follow-up. Avoid mutual PR
-   dependencies. Do not change another contributor's branch without coordination.
+   dependencies and do not change another contributor's branch without agreement.
 
 Composition is a separate later milestone. Its proof must cover nested restriction
 semantics, broker/service startup privileges, sockets, mount operations, workspace
@@ -238,7 +259,11 @@ capability tables as enforced until the composed execution path is tested.
 
 ## 9. Acceptance matrix for the implementation
 
-These are planned tests, not tests completed by this documentation commit.
+This is the acceptance target for the eventual integration. The pure draft's
+66 contract cases have passed on runtime-code baseline `d54ba9a6`; the full
+migration, real-adapter and kernel rows below are not completed by that result.
+Existing PR1 behavior regressions have separate baseline acceptance. This
+document-only update does not claim new runtime or combined-backend acceptance.
 
 | Area | Required evidence |
 | --- | --- |
@@ -259,10 +284,14 @@ capability check or cleanup is removed. Mocked contract tests do not establish
 kernel enforcement. Record exact code/base SHAs and environment; prior standalone
 backend results are not acceptance for the new integration or for composition.
 
-## 10. Decisions requested
+## 10. Feedback on the proposed direction
 
-1. Keep one `sandbox` section in the existing user settings file, with versioned
-   profiles, or prefer a different concrete schema before implementation?
+Our concrete starting recommendation is the versioned profile schema, separate
+process/execution capabilities and staged legacy-compatible delivery above.
+Please identify mismatches with existing behavior or planned work; we are open to
+revising the schema, adapter boundary and delivery sequence. In particular:
+
+1. Review the existing versioned-profile draft against both backends' needs.
 2. Agree on separate process and execution capabilities under one coordinator,
    rather than treating all backends as interchangeable Shell executors?
 3. Accept one backend per runtime process and restart-required switching for v1?

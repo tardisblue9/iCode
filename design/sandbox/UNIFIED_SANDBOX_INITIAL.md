@@ -1,6 +1,7 @@
 # Unified sandbox configuration: executable review draft
 
-This is an isolated implementation proposal based on PR1 `bdc92fa1`.
+This isolated implementation draft was introduced in `d9abbb7d` on PR1
+`bdc92fa1` and is retained in runtime-code baseline `d54ba9a6`.
 It adds a pure common layer and contract examples. No existing production
 entrypoint imports it; the running application still uses its existing guard
 configuration and behavior. Do not put the proposed YAML into live settings yet.
@@ -8,7 +9,7 @@ configuration and behavior. Do not put the proposed YAML into live settings yet.
 ## 中文摘要
 
 本轮把统一配置提案变成可运行的解析器、不可变决策和能力预检契约，供双方
-评审。所有既有 PR1 生产文件和八项修复保持原样；没有接通新配置到启动、
+评审。初稿没有改动既有生产文件；当前 PR1 另已完成两轮行为修复。没有接通新配置到启动、
 Shell、TUI 或 ACP，也没有实现两个真实后端的统一运行时。
 
 初稿验证配置来源、后端选择、拒绝行为及能力范围。测试中的适配器仅返回
@@ -103,6 +104,35 @@ selected adapter. Neither case tries a different backend or executes on the host
 10. Probes in this draft may inspect facts without side effects; they cannot
     activate confinement, spawn services, or execute commands. Async remote
     negotiation and resource ownership require a separate lifecycle contract.
+
+## Proposed compatibility path
+
+We propose using this executable draft as the shared starting point, then adapting
+the two backends without replacing their enforcement engines. This is a concrete
+candidate for discussion, not a claim that migration or runtime integration works.
+
+- Keep a single versioned profile entry point. Map legacy `sandbox.files.*` to
+  process and the legacy #341 settings to jiuwenbox, preserving effective source,
+  grants, service behavior and failure policy. With only one legacy configuration,
+  keep its behavior; reject ambiguous dual enablement or conflicting new/old inputs
+  with migration guidance. Do not silently choose a backend or rewrite user files.
+- The mappings above are planned. Today the pure parser rejects legacy/mixed
+  fields; `None` only provides a future handoff seam. Existing production paths
+  still read their existing configuration.
+- Align jiuwenbox options with
+  [its ae79ea0a client](https://github.com/MichaelLing83/openJiuwen-iCode/blob/ae79ea0a899a92a3184d6ddc57f388cb8c850748/src/chrys/service/sandbox/client.py#L52),
+  including HTTP(S) and `unix://`. The draft currently rejects Unix addresses;
+  add parser and real-client tests before claiming address compatibility.
+- Test bundled versus external service network policy, service negotiation,
+  settings reload, retained leases for in-flight commands and cancellation/close.
+  Specify which option changes reload safely within the selected backend; the
+  proposal still requires a fresh runtime for backend changes, especially for
+  irreversible process confinement. Do not infer enforcement from configuration.
+- Recommend landing the existing PR1 fixes and common contract with an explicit
+  legacy compatibility policy, then adapting PR2 after PR1 merges and preparing a
+  jiuwenbox adapter against the agreed contract. Migration and actual backend
+  acceptance precede production wiring. Maintainers and authors may revise this
+  sequence or the contract after reviewing the concrete implementation.
 
 ## Dependencies and next integration steps
 
