@@ -103,6 +103,13 @@ profiles must not import engines, contact services or cause missing-package
 failures. Secret options remain in the trusted user configuration, never in
 project-controlled profiles, diagnostic output or propagated command-line args.
 
+The current parser input and returned `SandboxDecision`/`CapabilityReport` fields,
+defaults, error outcomes and sensitive-data boundary are defined in the
+[executable contract reference](UNIFIED_SANDBOX_INITIAL.md#configuration-input-and-returned-data).
+These are internal Python types, not a finalized public JSON/ACP response. The
+configuration decision and probe report must remain distinct from an execution
+result or a post-activation status report.
+
 ## 3. Configuration authority and migration
 
 The existing settings machinery remains authoritative. CLI, environment and user

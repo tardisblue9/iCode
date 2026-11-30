@@ -105,6 +105,141 @@ selected adapter. Neither case tries a different backend or executes on the host
     activate confinement, spawn services, or execute commands. Async remote
     negotiation and resource ownership require a separate lifecycle contract.
 
+## Configuration input and returned data
+
+This section defines the **current internal Python contract**. It is not a new
+JSON/ACP response schema or a registered settings-file format. The configuration
+file is intended to contain `sandbox: {...}`; callers extract that nested section
+and pass it to `resolve_configuration(user, environment=..., cli=..., workdir=...)`.
+The current parser does not read the file, flatten keys or inspect raw argv/env.
+
+### Input fields and defaults
+
+| Input | Type and default | Rule |
+| --- | --- | --- |
+| `user` | mapping or `None` | `None` means absent new schema, not disabled; nonempty env/CLI overrides then fail |
+| `version` | exact integer `1`, required | Booleans, strings and unknown versions are rejected |
+| `enabled` | shared boolean-coercer input; default `False` | Returned as `bool`; malformed values are rejected, including shadowed trusted values |
+| `profile` | user-defined profile name, required | Lowercase identifier; must resolve even when disabled |
+| `on_unavailable` | exact string `refuse` or `warn`; default `refuse` | This draft stores policy but implements no warning continuation |
+| `profiles` | mapping of names to profile definitions, required | Only the user layer defines these; inactive profiles still receive structural/requirement validation |
+| `profiles.<name>.backend` | lowercase identifier, required | Selected backend must be `process` or `jiuwenbox`; inactive unknown backends need not load |
+| `profiles.<name>.require` | capability-name to YAML boolean mapping; default `{}` | `True` requires a capability; `False` does not disable it; unknown names always fail |
+| `profiles.<name>.options` | mapping, default `{}` | Selected options use the backend schema; unknown selected options fail |
+| `environment` / `cli` | extracted field mappings or `None` | Only `enabled`, `profile`, `on_unavailable`; precedence USER < ENV < CLI |
+| `workdir` | separate mapping or `None` | Cannot change versioned policy; nonempty input adds `workdir_sandbox_ignored` |
+
+Selected process options must be empty. Selected jiuwenbox options are `network`
+(`guarded` by default, or `host`/`offline`), `url` (empty for bundled service) and
+`token` (empty by default). URL/token must be strings; current nonempty URLs must
+be HTTP(S) origins. All new-schema failure-policy/network values are exact enum
+strings; do not assume the legacy loader's whitespace/case normalization here.
+A future migration layer must normalize old input using its established semantics.
+
+### Resolution result: `SandboxDecision | None`
+
+The parser returns one immutable snapshot for the selected profile. It does not
+return the entire configuration file or an execution result. No `version` field is
+returned: only schema version 1 is accepted by this draft; a public response
+version, if needed, must be separately defined before exposing these objects.
+
+| Field | Python type | Meaning |
+| --- | --- | --- |
+| `enabled` | `bool` | Requested activation, not evidence of protection |
+| `profile` | `str` | Effective selected profile name |
+| `backend` | `str` | Selected backend ID; not an import path |
+| `on_unavailable` | `FailurePolicy` | `REFUSE` or `WARN`; never waives mandatory requirements |
+| `required` | `frozenset[Capability]` | Explicit true requirements plus mandatory requirements implied by network options |
+| `options` | `ProcessOptions` or `JiuwenboxOptions` | Typed selected-backend options; internal trusted data, potentially including secrets |
+| `origins` | `tuple[tuple[str, Source], ...]` | Sources for `enabled`, `profile`, `on_unavailable`, `profiles`; defaults use `Source.DEFAULT`, definitions use `Source.USER` |
+| `diagnostics` | `tuple[str, ...]` | Currently empty or `("workdir_sandbox_ignored",)` |
+
+`origins` currently records top-level layer provenance, not source filenames,
+line numbers or a separate origin for every backend option/derived requirement.
+Sets have no stable ordering. `Source` enum numeric values are not a wire format.
+The resolver constructs validated snapshots; adapter authors must use the declared
+immutable field types. These dataclasses are not general validators for arbitrary
+untyped objects supplied directly to their constructors.
+
+### Preflight result: `CapabilityReport | None`
+
+`preflight(decision, adapters)` calls only the selected trusted probe. A disabled
+decision returns `None` without calling any probe. An enabled decision either
+returns a checked report or raises `SandboxError`; it never returns a success-like
+empty report to conceal a missing adapter or unsatisfied requirement.
+
+| Field | Python type | Meaning |
+| --- | --- | --- |
+| `backend` | `str` | Must match the decision's backend |
+| `supported` | `frozenset[Capability]` | Capabilities the adapter reports it can support |
+| `available` | `frozenset[Capability]` | Supported capabilities available in the probed context |
+| `enforced` | `frozenset[Capability]` | Actually active capabilities; **must be empty in preflight** |
+
+The report requires `enforced <= available <= supported`. Capabilities are scoped
+IDs such as `file_tools.read_boundary` and `shell.write_boundary`; one cannot
+substitute for the other. After future runtime activation, a fresh owned-runtime
+report is checked with `check_requirements(..., activated=True)`. That function
+returns `None` on success and checks `enforced`, not merely `available`; it trusts
+the adapter's facts and does not prove actual kernel confinement independently.
+The current report has no status/reason/quantitative-limit fields. Those and a
+safe public status projection must be defined before frontend/runtime integration.
+
+### End-to-end example of the pure contract
+
+This fixture uses no real service, command or kernel sandbox:
+
+```python
+from chrys.foundation.sandbox.configuration import resolve_configuration
+from chrys.foundation.sandbox.models import Capability, CapabilityReport, JiuwenboxOptions
+from chrys.foundation.sandbox.preflight import preflight
+
+sandbox_section = {
+    "version": 1,
+    "enabled": True,
+    "profile": "isolated-shell",
+    "profiles": {
+        "isolated-shell": {
+            "backend": "jiuwenbox",
+            "require": {"shell.write_boundary": True},
+            "options": {"network": "offline"},
+        },
+    },
+}
+decision = resolve_configuration(sandbox_section)
+assert decision is not None and decision.enabled is True
+assert decision.options == JiuwenboxOptions(network="offline")
+assert decision.required == frozenset({Capability.SHELL_WRITE, Capability.NETWORK_OFFLINE})
+
+class ExampleProbe:
+    def probe(self, decision):
+        return CapabilityReport("jiuwenbox", decision.required, decision.required)
+
+report = preflight(decision, {"jiuwenbox": ExampleProbe()})
+assert report is not None and report.available == decision.required
+assert report.enforced == frozenset()  # availability is not activation
+```
+
+There are three distinct resolution outcomes: absent new schema (`None`, future
+legacy handoff), valid explicit configuration (a decision, possibly disabled), and
+invalid configuration (`SandboxError`). Preflight's disabled `None` is a different
+API outcome; neither `None` value means successful runtime enforcement.
+
+### Errors and sensitive data
+
+`SandboxError` is currently a `ValueError` subclass with a safe textual message,
+not a structured `{code, path, message}` DTO. Current message prefixes include
+`invalid_configuration`, `missing_configuration`, `unknown_profile`,
+`unknown_requirement`, `unknown_backend`, `invalid_options`, `adapter_unavailable`,
+`backend_mismatch`, `requirements_not_met`, `invalid_probe` and
+`invalid_capability_report`. There is no `.code`/`.path` property or stable public
+error payload yet. Callers must not treat exception text as a finalized wire API.
+
+URL/token values are omitted from repr and parser diagnostics, but remain in the
+internal options object. `dataclasses.asdict(decision)` is **not redacted** and must
+not be used for logs, frontend/ACP responses or child argv. Before externalizing
+status, define an explicit allowlisted, versioned projection with safe diagnostics
+and stable enum names; do not expose internal options or raw source values.
+
 ## Proposed compatibility path
 
 We propose using this executable draft as the shared starting point, then adapting
