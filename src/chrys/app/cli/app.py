@@ -201,7 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
 _SANDBOXED_COMMANDS: Final = frozenset({"run", "acp", "workflow", "workflows", _TUI_SUBPROCESS_COMMAND})
 _UNSANDBOXED_COMMANDS: Final = frozenset(
     {"agent", "agents", "model", "models", "approval", "approvals", "hook", "hooks", "install", "uninstall"}
-    | {"serve", "trajectory", "trajectories", "sandbox"}
+    | {"serve", "trajectory", "trajectories", "sandbox", "workspace", "workspaces"}
 )
 
 

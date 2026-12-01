@@ -104,9 +104,14 @@ def restored_launch_roots(selector: str) -> list[str]:
     over stale saved roots. Do not start an event loop or executor before the
     process guard. Normal command handling reports invalid/unreadable sessions.
     """
+    from chrys.foundation.config.process_env import freeze_process_env
     from chrys.foundation.config.settings import resolve_sessions_dir
     from chrys.service.state.store import JsonFileStateStore
 
+    # This policy lookup precedes runtime bootstrap. Opt into the same file
+    # layers now, or the shared resolver sees only env/default storage.
+    # Bootstrap reuses this snapshot; no runtime or threads are started here.
+    freeze_process_env()
     try:
         directory = resolve_sessions_dir(create=False)
         if not directory.is_dir():
