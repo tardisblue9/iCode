@@ -66,15 +66,27 @@ class CapabilityReport:
     """Absent capabilities are unsupported; available/enforced are subsets.
 
     Each capability names its scope. A successful probe is not activation and
-    must leave ``enforced`` empty.
+    must leave ``enforced`` empty. Readiness and activation are explicit adapter
+    facts, independent of whether the caller requires any capabilities. Neither
+    defaults to success; these snapshots are not a public status/wire format.
     """
 
     backend: str
     supported: frozenset[Capability] = frozenset()
     available: frozenset[Capability] = frozenset()
     enforced: frozenset[Capability] = frozenset()
+    ready: bool = field(default=False, kw_only=True)
+    active: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
+        if type(self.ready) is not bool or type(self.active) is not bool:
+            raise SandboxError("invalid_capability_report: ready and active must be booleans")
+        if self.active and not self.ready:
+            raise SandboxError("invalid_capability_report: active requires ready")
+        if self.available and not self.ready:
+            raise SandboxError("invalid_capability_report: available capabilities require ready")
+        if self.enforced and not self.active:
+            raise SandboxError("invalid_capability_report: enforced capabilities require active")
         if not all(isinstance(value, Capability) for value in self.supported | self.available | self.enforced):
             raise SandboxError("invalid_capability_report: unknown capability")
         if not self.enforced <= self.available <= self.supported:

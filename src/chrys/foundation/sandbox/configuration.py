@@ -129,6 +129,12 @@ def resolve_configuration(
     parsed_options = parse_options(backend, options)
     if isinstance(parsed_options, JiuwenboxOptions):
         network_requirement = {"offline": Capability.NETWORK_OFFLINE, "guarded": Capability.NETWORK_GUARDED}
+        incompatible = {cap for mode, cap in network_requirement.items() if mode != parsed_options.network}
+        if required & incompatible:
+            raise SandboxError(
+                "network_conflict: required network capability conflicts with options.network; "
+                "set an explicit matching network mode"
+            )
         if parsed_options.network in network_requirement:
             required = required | {network_requirement[parsed_options.network]}
     return SandboxDecision(

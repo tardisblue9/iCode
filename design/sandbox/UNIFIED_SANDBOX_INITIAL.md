@@ -16,6 +16,12 @@ Shell、TUI 或 ACP，也没有实现两个真实后端的统一运行时。
 预设能力，不执行命令，不证明 Linux/macOS 内核隔离。旧配置迁移、真实后端
 生命周期、CLI/env 名称及设置面板注册等仍须评审和后续接入。
 
+公共层现在显式返回 `ready`（当前上下文已就绪）与 `active`（所报告实例已激活），
+二者缺省均为 false；空 `require` 也不能跳过状态检查。激活状态不能替代具体能力的
+`enforced` 检查。探测超时/OS 访问错误转换为安全的 `SandboxError`，取消和编程错误
+继续传播。jiuwenbox 保留 `guarded` 默认值，网络要求与有效模式冲突时拒绝解析，
+需要离线时显式设置 `options.network: offline`。这些仍是未接线的内部契约。
+
 ## Implemented surface
 
 - `foundation/sandbox/configuration.py`: `resolve_configuration` consumes an
@@ -54,7 +60,7 @@ decision = resolve_configuration({
 class ExampleProbe:
     def probe(self, decision):
         capabilities = frozenset({Capability.SHELL_WRITE, Capability.NETWORK_OFFLINE})
-        return CapabilityReport("jiuwenbox", capabilities, capabilities)
+        return CapabilityReport("jiuwenbox", capabilities, capabilities, ready=True)
 
 if decision is not None:
     report = preflight(decision, {"jiuwenbox": ExampleProbe()})
@@ -93,13 +99,19 @@ selected adapter. Neither case tries a different backend or executes on the host
    An adapter must verify the actual service mode; merely reading the option or
    finding the package is insufficient. `host` requests no network isolation.
    External-service negotiation is still unimplemented; don't infer enforcement
-   from the client configuration, including the default guarded mode.
+   from the client configuration, including the default guarded mode. Conflicting
+   explicit network requirements and the effective mode raise `network_conflict`,
+   including when the mode comes from the guarded default. Requirements do not
+   silently change options; inactive profiles remain inert until selected.
 8. `require: false` removes that explicit requirement; it never turns a protection
    off. Unknown requirements are errors even when false. Mandatory requirements
    cannot be waived by `on_unavailable: warn`. No warn continuation is implemented.
 9. `supported`, `available`, `enforced` are different sets, scoped by capability ID.
+   `ready` and `active` are separate explicit booleans, both false by default.
+   Preflight requires readiness and forbids activation, even with empty `require`.
    Preflight reports must have no enforced capabilities. After a future activation,
    `check_requirements(..., activated=True)` checks a fresh owned-runtime report.
+   It requires both readiness and activation before testing required capabilities.
    This helper trusts the adapter's facts; it cannot prove kernel enforcement.
 10. Probes in this draft may inspect facts without side effects; they cannot
     activate confinement, spawn services, or execute commands. Async remote
@@ -136,6 +148,16 @@ be HTTP(S) origins. All new-schema failure-policy/network values are exact enum
 strings; do not assume the legacy loader's whitespace/case normalization here.
 A future migration layer must normalize old input using its established semantics.
 
+For the selected jiuwenbox profile, an offline requirement conflicts with guarded
+or host mode; a guarded requirement conflicts with offline or host mode. Requiring
+both is an error. This also applies to a disabled but explicitly selected profile,
+just like other selected-option validation. With no conflicting requirement, an
+omitted network mode still means guarded. `require: false` neither disables that
+mode nor requests its opposite. To require offline behavior, set both the
+requirement and `options.network: offline` (or set the option alone, which implies
+the requirement). External service configuration is not evidence that it enforces
+the selected mode; its adapter must report verified facts before admission.
+
 ### Resolution result: `SandboxDecision | None`
 
 The parser returns one immutable snapshot for the selected profile. It does not
@@ -165,24 +187,40 @@ untyped objects supplied directly to their constructors.
 
 `preflight(decision, adapters)` calls only the selected trusted probe. A disabled
 decision returns `None` without calling any probe. An enabled decision either
-returns a checked report or raises `SandboxError`; it never returns a success-like
+returns a checked report or raises `SandboxError` for policy/admission and expected
+OS/transport failures; unexpected adapter defects and control-flow exceptions
+propagate as described below. It never returns a success-like
 empty report to conceal a missing adapter or unsatisfied requirement.
 
 | Field | Python type | Meaning |
 | --- | --- | --- |
 | `backend` | `str` | Must match the decision's backend |
+| `ready` | `bool`, keyword-only, default `False` | Adapter has positively established readiness in the reported context; absent/unknown is not success |
+| `active` | `bool`, keyword-only, default `False` | The owned runtime instance is activated; must be `False` during preflight |
 | `supported` | `frozenset[Capability]` | Capabilities the adapter reports it can support |
 | `available` | `frozenset[Capability]` | Supported capabilities available in the probed context |
 | `enforced` | `frozenset[Capability]` | Actually active capabilities; **must be empty in preflight** |
 
-The report requires `enforced <= available <= supported`. Capabilities are scoped
+State fields require exact booleans, not truthy strings or integers. `active`
+requires `ready`; nonempty `available` requires `ready`, and nonempty `enforced`
+requires `active`. `supported` may be nonempty on an unavailable backend.
+The report also requires `enforced <= available <= supported`. Capabilities are scoped
 IDs such as `file_tools.read_boundary` and `shell.write_boundary`; one cannot
 substitute for the other. After future runtime activation, a fresh owned-runtime
 report is checked with `check_requirements(..., activated=True)`. That function
-returns `None` on success and checks `enforced`, not merely `available`; it trusts
-the adapter's facts and does not prove actual kernel confinement independently.
-The current report has no status/reason/quantitative-limit fields. Those and a
-safe public status projection must be defined before frontend/runtime integration.
+returns `None` on success. A disabled decision is never admission authorization;
+use the disabled `preflight` result (`None`) for that separate path. For enabled
+decisions, readiness is mandatory in both phases; preflight rejects active
+reports, while post-activation checking additionally requires `active=True`.
+Only then does it check `enforced`, not merely `available`. Empty requirements do
+not waive these state checks; explicit ready/active claims can have empty sets
+when no scoped capability was requested, but that proves no enumerated protection.
+State and capabilities are trusted adapter facts, not independent proof of kernel
+confinement. Reuse neither another runtime's report nor one from before a reload.
+
+Reason codes, quantitative limits, evidence freshness/ownership and a safe public
+status projection still require a lifecycle/wire contract before runtime/frontend
+integration. These two state fields do not define that future public schema.
 
 ### End-to-end example of the pure contract
 
@@ -212,11 +250,33 @@ assert decision.required == frozenset({Capability.SHELL_WRITE, Capability.NETWOR
 
 class ExampleProbe:
     def probe(self, decision):
-        return CapabilityReport("jiuwenbox", decision.required, decision.required)
+        return CapabilityReport("jiuwenbox", decision.required, decision.required, ready=True)
 
 report = preflight(decision, {"jiuwenbox": ExampleProbe()})
 assert report is not None and report.available == decision.required
+assert report.ready is True and report.active is False
 assert report.enforced == frozenset()  # availability is not activation
+```
+
+The following continuation demonstrates post-activation admission with a **fake**
+owned-runtime report. Only a real adapter could supply those facts in production:
+
+```python
+from chrys.foundation.sandbox.models import Capability, CapabilityReport, FailurePolicy, ProcessOptions, SandboxDecision, SandboxError
+from chrys.foundation.sandbox.preflight import check_requirements
+
+capabilities = frozenset({Capability.FILE_READ})
+decision = SandboxDecision(True, "files", "process", FailurePolicy.REFUSE, capabilities, options=ProcessOptions(), origins=())
+ready = CapabilityReport("process", capabilities, capabilities, ready=True)
+try:
+    check_requirements(decision, ready, activated=True)
+except SandboxError as error:
+    assert str(error).startswith("backend_inactive:")
+else:
+    raise AssertionError("readiness alone must not authorize activation")
+
+active = CapabilityReport("process", capabilities, capabilities, capabilities, ready=True, active=True)
+check_requirements(decision, active, activated=True)
 ```
 
 There are three distinct resolution outcomes: absent new schema (`None`, future
@@ -231,8 +291,21 @@ not a structured `{code, path, message}` DTO. Current message prefixes include
 `invalid_configuration`, `missing_configuration`, `unknown_profile`,
 `unknown_requirement`, `unknown_backend`, `invalid_options`, `adapter_unavailable`,
 `backend_mismatch`, `requirements_not_met`, `invalid_probe` and
-`invalid_capability_report`. There is no `.code`/`.path` property or stable public
+`invalid_capability_report`, `backend_unavailable`, `backend_inactive`,
+`sandbox_disabled`, `probe_timeout`, `probe_unavailable` and `network_conflict`.
+There is no `.code`/`.path` property or stable public
 error payload yet. Callers must not treat exception text as a finalized wire API.
+
+At the synchronous probe boundary, `TimeoutError` becomes `probe_timeout`, and
+other `OSError` subclasses become `probe_unavailable`. Messages are fixed, with
+exception context suppressed in displayed tracebacks; raw endpoint/token values
+are never copied into the diagnostic. A trusted adapter's existing `SandboxError`
+is preserved and must already satisfy the safe-message contract. An adapter must
+map library-specific transport exceptions to these types. Cancellation and
+process control (`CancelledError`, `KeyboardInterrupt`, `SystemExit`) propagate,
+as do unexpected programming errors such as `TypeError`; they are not a warning
+continuation or a successful fallback. Exception objects, including hidden
+contexts, are not public diagnostic DTOs and must not be serialized wholesale.
 
 URL/token values are omitted from repr and parser diagnostics, but remain in the
 internal options object. `dataclasses.asdict(decision)` is **not redacted** and must
@@ -300,8 +373,13 @@ composition remain deferred.
   the first public schema be smaller while retaining the same decision type?
 - Should the new schema expose `warn`, or keep it legacy-only? It currently stores
   the value but never authorizes fallback.
-- Are scoped capabilities and separate availability/enforcement the right common
-  boundary? Which fields need quantitative detail before real quota requirements?
+- The draft proposes explicit ready/active states plus scoped capabilities. What
+  evidence and owned-runtime identity must each adapter bind to a report, especially
+  for external services and leased instances surviving a settings reload? Which
+  capabilities need quantitative limits before real quota requirements?
+- Keep guarded as the network default and reject conflicts as implemented, or
+  later allow requirements to derive an omitted option? No such inference is
+  implemented; explicit contradictory settings must still fail.
 - Should new configuration require explicit migration when legacy settings exist?
 - Which PR owns jiuwenbox adaptation after the common layer is accepted?
 

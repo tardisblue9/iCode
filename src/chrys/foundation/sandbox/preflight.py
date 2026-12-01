@@ -27,8 +27,16 @@ def check_requirements(decision: SandboxDecision, report: CapabilityReport, *, a
     The caller must obtain a fresh report for its owned runtime after activation;
     this function cannot independently establish kernel enforcement.
     """
+    if not decision.enabled:
+        raise SandboxError("sandbox_disabled: disabled decisions cannot authorize activation")
     if report.backend != decision.backend:
         raise SandboxError("backend_mismatch: capability report belongs to a different backend")
+    if not activated and report.active:
+        raise SandboxError("invalid_probe: preflight cannot claim activation")
+    if not report.ready:
+        raise SandboxError("backend_unavailable: selected backend is not ready")
+    if activated and not report.active:
+        raise SandboxError("backend_inactive: selected backend is not active")
     effective = report.enforced if activated else report.available
     missing = decision.required - effective
     if missing:
@@ -42,14 +50,20 @@ def preflight(decision: SandboxDecision, adapters: Mapping[str, SandboxProbe]) -
     There is no production registry, discovery or automatic fallback. The caller
     owns the registry; user configuration can select an ID, never an import path.
     No decision/report produced here means sandbox activation has occurred.
+    Expected OS/transport failures have safe diagnostics. Adapters translate
+    library-specific transport errors to OSError/TimeoutError or SandboxError;
+    cancellation, process control and programming errors propagate unchanged.
     """
     if not decision.enabled:
         return None
     adapter = adapters.get(decision.backend)
     if adapter is None:
         raise SandboxError("adapter_unavailable: selected backend has no registered adapter")
-    report = adapter.probe(decision)
-    if report.enforced:
-        raise SandboxError("invalid_probe: preflight cannot claim activation")
+    try:
+        report = adapter.probe(decision)
+    except TimeoutError:
+        raise SandboxError("probe_timeout: sandbox probe timed out") from None
+    except OSError:
+        raise SandboxError("probe_unavailable: sandbox probe could not access its backend") from None
     check_requirements(decision, report)
     return report

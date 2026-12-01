@@ -52,7 +52,7 @@ def decision(backend: str, required: Capability, *, enabled: bool = True) -> San
 )
 def test_both_adapter_shapes_receive_one_decision(backend: str, capability: Capability) -> None:
     policy = decision(backend, capability)
-    report = CapabilityReport(backend, frozenset({capability}), frozenset({capability}))
+    report = CapabilityReport(backend, frozenset({capability}), frozenset({capability}), ready=True)
     probe = ExampleProbe(report)
     unused = ExampleProbe(CapabilityReport("unused"))
     result = preflight(policy, {backend: probe, "unused": unused})
@@ -61,9 +61,9 @@ def test_both_adapter_shapes_receive_one_decision(backend: str, capability: Capa
     assert probe.decisions == [policy]
     assert unused.decisions == []
     # Availability is insufficient evidence for command admission after activation.
-    with pytest.raises(SandboxError, match="requirements_not_met"):
+    with pytest.raises(SandboxError, match="backend_inactive"):
         check_requirements(policy, report, activated=True)
-    check_requirements(policy, replace(report, enforced=frozenset({capability})), activated=True)
+    check_requirements(policy, replace(report, active=True, enforced=frozenset({capability})), activated=True)
 
 
 @pytest.mark.parametrize(
@@ -80,7 +80,7 @@ def test_missing_scope_or_host_capability_refuses_even_with_warn(
     supported: Capability,
 ) -> None:
     policy = decision(backend, required)
-    probe = ExampleProbe(CapabilityReport(backend, frozenset({supported})))
+    probe = ExampleProbe(CapabilityReport(backend, frozenset({supported}), ready=True))
     with pytest.raises(SandboxError, match="requirements_not_met"):
         preflight(policy, {backend: probe})
     assert probe.decisions == [policy]
@@ -109,7 +109,7 @@ def test_report_cannot_claim_a_different_backend() -> None:
 
 def test_probe_cannot_claim_it_activated_a_sandbox() -> None:
     capabilities = frozenset({Capability.FILE_READ})
-    probe = ExampleProbe(CapabilityReport("process", capabilities, capabilities, capabilities))
+    probe = ExampleProbe(CapabilityReport("process", capabilities, capabilities, capabilities, ready=True, active=True))
     with pytest.raises(SandboxError, match="invalid_probe"):
         preflight(decision("process", Capability.FILE_READ), {"process": probe})
 
@@ -126,7 +126,7 @@ def test_reports_reject_inconsistent_capability_sets(
     enforced: frozenset[Capability],
 ) -> None:
     with pytest.raises(SandboxError, match="invalid_capability_report"):
-        CapabilityReport("process", available=available, enforced=enforced)
+        CapabilityReport("process", available=available, enforced=enforced, ready=True, active=True)
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def test_network_mode_is_mandatory_without_explicit_require(mode: str, capabilit
     assert policy is not None
     assert policy.required == frozenset({capability})
     with pytest.raises(SandboxError, match="requirements_not_met"):
-        preflight(policy, {"jiuwenbox": ExampleProbe(CapabilityReport("jiuwenbox"))})
+        preflight(policy, {"jiuwenbox": ExampleProbe(CapabilityReport("jiuwenbox", ready=True))})
     supported = frozenset({capability})
-    report = CapabilityReport("jiuwenbox", supported, supported)
+    report = CapabilityReport("jiuwenbox", supported, supported, ready=True)
     assert preflight(policy, {"jiuwenbox": ExampleProbe(report)}) == report
